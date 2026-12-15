@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-    <title>Cloud Studio v6.10 (Zero Line Bug)</title>
+    <title>Cloud Studio v6.00 (Undo & Line Sync)</title>
     <style>
         /* [전역 리셋 및 아이폰 최적화] */
         * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -71,19 +71,17 @@
             align-items: center; padding: 40px 20px 160px 20px; 
             box-sizing: border-box; -webkit-overflow-scrolling: touch; position: relative; z-index: 1;
         }
-        .editor-container { width: 100%; max-width: 800px; display: flex; flex-direction: column; flex: 1; }
+        .editor-container { width: 100%; max-width: 800px; }
         #chapter-title { width: 100%; font-size: 1.8rem; border: none; background: transparent; color: #fff; outline: none; margin-bottom: 30px; font-weight: bold; }
         
-        /* [순수 텍스트 에디터: div 태그를 생성하지 않아 복사/붙여넣기/Ctrl+Z가 100% OS 네이티브로 동작] */
         #editor { 
             width: 100%; min-height: 70vh; 
             font-size: var(--font-size); line-height: var(--line-height); 
-            font-family: inherit;
-            background: transparent; border: none; resize: none;
             color: #d4d4d4; outline: none; 
-            white-space: pre-wrap; word-break: break-all; 
-            padding: 0 0 300px 0; overflow: hidden;
+            white-space: break-spaces; word-break: break-all; 
+            padding-bottom: 300px; text-decoration-skip-ink: none; 
         }
+        #editor div, #editor p { margin: 0 !important; padding: 0 !important; min-height: 1.2em; }
 
         /* [검색 패널] */
         #search-panel { 
@@ -150,12 +148,14 @@
             <div class="editor-container">
                 <div style="display:flex; gap:8px; margin-bottom:20px; justify-content:flex-end;">
                     <button onclick="event.stopPropagation(); openSearch();" style="background:#222; border:1px solid var(--primary-blue); color:var(--primary-blue); padding:6px 12px; border-radius:4px; font-size:0.75rem; cursor:pointer; font-weight:bold;">🔍 검색</button>
+                    <button onclick="undoEdit()" title="실행 취소 (Ctrl+Z)" style="background:none; border:1px solid #333; color:#aaa; padding:6px 10px; border-radius:4px; font-size:0.75rem; cursor:pointer;">↩️</button>
+                    <button onclick="redoEdit()" title="다시 실행 (Ctrl+Y)" style="background:none; border:1px solid #333; color:#aaa; padding:6px 10px; border-radius:4px; font-size:0.75rem; cursor:pointer;">↪️</button>
                     <button onclick="copyAllText()" style="background:none; border:1px solid #333; color:#aaa; padding:6px 12px; border-radius:4px; font-size:0.75rem; cursor:pointer;">📋 복사</button>
                     <button onclick="restoreVersion()" style="background:none; border:1px solid #333; color:#888; padding:6px 12px; border-radius:4px; font-size:0.75rem; cursor:pointer;">⏳ 복구</button>
                     <button onclick="exportText()" style="background:none; border:1px solid #333; color:#888; padding:6px 12px; border-radius:4px; font-size:0.75rem; cursor:pointer;">💾 TXT</button>
                 </div>
                 <input type="text" id="chapter-title" placeholder="제목을 입력하세요">
-                <textarea id="editor" spellcheck="true" lang="ko" placeholder="여기에 이야기를 작성하세요..."></textarea>
+                <div id="editor" contenteditable="true" spellcheck="true" lang="ko"></div>
             </div>
         </div>
 
@@ -179,7 +179,7 @@
                 <span id="last-save-time" style="color:#555; margin-right:10px;">저장 기록 없음</span>
                 <div id="word-count" style="margin-right:10px;">0자</div>
                 <div id="sync-status" style="font-weight:bold; transition: 0.3s;">●</div>
-                <span style="color:#555; font-weight:bold; margin-left:10px;">v6.10</span>
+                <span style="color:#555; font-weight:bold; margin-left:10px;">v6.00</span>
             </div>
         </div>
     </div>
@@ -189,18 +189,18 @@
         import { getFirestore, doc, setDoc, getDoc, deleteDoc, collection, onSnapshot, query, orderBy, writeBatch, enableIndexedDbPersistence } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 
         /* 사용자 Firebase 설정값 */
-        const firebaseConfig = { 
-apiKey: "AIzaSyC4FjTYr8xxPH9y7H13h8EzIf-CxKb8QkI",
+        const firebaseConfig = {apiKey: "AIzaSyC4FjTYr8xxPH9y7H13h8EzIf-CxKb8QkI",
   authDomain: "my-typi-app.firebaseapp.com",
   projectId: "my-typi-app",
   storageBucket: "my-typi-app.firebasestorage.app",
   messagingSenderId: "793573516752",
-  appId: "1:793573516752:web:2b3d20a8c432a0b5d445d5"
-
-};
+  appId: "1:793573516752:web:2b3d20a8c432a0b5d445d5" };
         const app = initializeApp(firebaseConfig);
         const db = getFirestore(app);
         enableIndexedDbPersistence(db).catch(() => {});
+
+        /* 초기 명령 설정 */
+        document.execCommand('defaultParagraphSeparator', false, 'div');
 
         const editor = document.getElementById('editor');
         const titleInput = document.getElementById('chapter-title');
@@ -215,67 +215,164 @@ apiKey: "AIzaSyC4FjTYr8xxPH9y7H13h8EzIf-CxKb8QkI",
         let settings = { goalWords: 5000, fontSize: 1.15, studioPw: "0000" };
         let foldersData = [], chaptersData = [];
 
-        /* 에디터 높이를 글 길이에 맞춰 자동으로 늘려주는 함수 (스크롤 부드럽게 유지) */
-        function autoResizeEditor() {
-            editor.style.height = 'auto';
-            editor.style.height = Math.max(editor.scrollHeight, window.innerHeight * 0.7) + 'px';
+        /* [실행 취소(Ctrl+Z) 및 다시 실행(Ctrl+Y) 히스토리 관리] */
+        let undoStack = [];
+        let redoStack = [];
+        let historyTimer = null;
+
+        function resetHistory() {
+            undoStack = [editor.innerHTML];
+            redoStack = [];
         }
 
-        /* 기존 DB에 HTML(<div>, <br>)로 저장되어 있던 글을 순수 텍스트 줄바꿈으로 변환 */
-        function htmlToPlainText(raw) {
-            if (!raw) return "";
-            if (!raw.includes('<')) return raw.replace(/\r\n?/g, '\n');
-
-            const temp = document.createElement('div');
-            temp.innerHTML = raw;
-            const lines = [];
-            let currentLine = '';
-
-            function walk(node, inBlock = false) {
-                if (node.nodeType === Node.TEXT_NODE) {
-                    currentLine += node.textContent.replace(/\u00a0/g, ' ').replace(/[\r\n]+/g, '');
-                } else if (node.nodeName === 'BR') {
-                    const isLastOfBlock = inBlock && (node === node.parentNode.lastChild);
-                    if (!isLastOfBlock) {
-                        lines.push(currentLine);
-                        currentLine = '';
-                    }
-                } else if (node.nodeName === 'DIV' || node.nodeName === 'P') {
-                    const hasBlockChild = Array.from(node.children).some(
-                        el => el.nodeName === 'DIV' || el.nodeName === 'P'
-                    );
-                    if (hasBlockChild) {
-                        Array.from(node.childNodes).forEach(child => walk(child, false));
-                        return;
-                    }
-                    if (node.childNodes.length === 0) return;
-                    if (currentLine !== '') {
-                        lines.push(currentLine);
-                        currentLine = '';
-                    }
-                    Array.from(node.childNodes).forEach(child => walk(child, true));
-                    lines.push(currentLine);
-                    currentLine = '';
-                } else {
-                    Array.from(node.childNodes).forEach(child => walk(child, inBlock));
+        function recordHistory(immediate = false) {
+            clearTimeout(historyTimer);
+            const saveSnapshot = () => {
+                const current = editor.innerHTML;
+                if (undoStack.length === 0 || undoStack[undoStack.length - 1] !== current) {
+                    undoStack.push(current);
+                    if (undoStack.length > 100) undoStack.shift();
+                    redoStack = [];
                 }
-            }
-
-            Array.from(temp.childNodes).forEach(child => walk(child, false));
-            if (currentLine !== '') lines.push(currentLine);
-            return lines.join('\n');
+            };
+            if (immediate) saveSnapshot();
+            else historyTimer = setTimeout(saveSnapshot, 400);
         }
+
+        window.undoEdit = () => {
+            clearTimeout(historyTimer);
+            /* 현재 상태가 스택 마지막과 다르면 먼저 저장해둠 */
+            if (undoStack.length > 0 && undoStack[undoStack.length - 1] !== editor.innerHTML) {
+                undoStack.push(editor.innerHTML);
+            }
+            if (undoStack.length <= 1) return;
+            const current = undoStack.pop();
+            redoStack.push(current);
+            editor.innerHTML = undoStack[undoStack.length - 1];
+            isTyping = true;
+            updateWordCount();
+            processSave('epi');
+        };
+
+        window.redoEdit = () => {
+            if (redoStack.length === 0) return;
+            const next = redoStack.pop();
+            undoStack.push(next);
+            editor.innerHTML = next;
+            isTyping = true;
+            updateWordCount();
+            processSave('epi');
+        };
+
+        /* 키보드 Ctrl+Z / Cmd+Z 및 Ctrl+Y / Cmd+Shift+Z 가로채기 */
+        editor.addEventListener('keydown', (e) => {
+            const isMod = e.ctrlKey || e.metaKey;
+            if (!isMod) return;
+            const key = e.key.toLowerCase();
+            if (key === 'z' && !e.shiftKey) {
+                e.preventDefault();
+                window.undoEdit();
+            } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+                e.preventDefault();
+                window.redoEdit();
+            }
+        });
 
         /* [오프라인 감지 로직] */
         window.addEventListener('offline', () => { offlineAlert.style.display = 'block'; syncStatus.style.color = '#ff4d4d'; });
         window.addEventListener('online', () => { offlineAlert.style.display = 'none'; syncStatus.style.color = '#4ade80'; });
 
-        /* 한국어 입력(IME) 및 자동 높이/저장 로직 */
+        /* 1. 한국어 입력(IME) 안정화 로직 */
         editor.addEventListener('compositionstart', () => { isComposing = true; });
-        editor.addEventListener('compositionend', () => { isComposing = false; autoResizeEditor(); updateWordCount(); processSave('epi'); });
-        editor.addEventListener('input', () => { isTyping = true; autoResizeEditor(); if (!isComposing) { updateWordCount(); processSave('epi'); }});
+        editor.addEventListener('compositionend', () => { isComposing = false; recordHistory(); updateWordCount(); processSave('epi'); });
+        editor.addEventListener('input', () => { isTyping = true; if (!isComposing) { recordHistory(); updateWordCount(); processSave('epi'); }});
 
-        /* 드래그 앤 드롭 */
+        /* 2. 붙여넣기: 원본 텍스트의 줄바꿈 1개 = 에디터 줄 1개 정확 매칭 */
+        editor.addEventListener('paste', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            /* 붙여넣기 직전 상태를 히스토리에 즉시 기록해 Ctrl+Z로 한 번에 되돌릴 수 있게 함 */
+            recordHistory(true);
+
+            let text = (e.clipboardData || window.clipboardData).getData('text/plain');
+            text = text.replace(/\r\n?/g, '\n');
+            const lines = text.split('\n');
+
+            const sel = window.getSelection();
+            if (!sel.rangeCount || !editor.contains(sel.getRangeAt(0).startContainer)) return;
+            let range = sel.getRangeAt(0);
+            range.deleteContents();
+
+            /* 커서가 속한 최상위 줄(div) 찾기 */
+            const getBlock = (node) => { while (node && node.parentNode !== editor) node = node.parentNode; return node; };
+            let block = (range.startContainer === editor) ? null : getBlock(range.startContainer);
+            if (!block) {
+                block = editor.childNodes[range.startOffset] || editor.lastChild;
+                if (!block || block.nodeType !== Node.ELEMENT_NODE) {
+                    const d = document.createElement('div');
+                    d.appendChild(document.createElement('br'));
+                    editor.appendChild(d);
+                    block = d;
+                }
+                range = document.createRange();
+                range.selectNodeContents(block);
+                range.collapse(false);
+            }
+            /* 빈 줄 표시용 <br>만 있는 줄이면 비우고 시작 */
+            if (block.childNodes.length === 1 && block.firstChild.nodeName === 'BR') {
+                block.innerHTML = '';
+                range = document.createRange();
+                range.setStart(block, 0);
+                range.collapse(true);
+            }
+
+            let caretNode = null, caretBlock = null;
+            if (lines.length === 1) {
+                if (lines[0] !== '') {
+                    const tn = document.createTextNode(lines[0]);
+                    range.insertNode(tn);
+                    caretNode = tn;
+                }
+            } else {
+                const tailRange = document.createRange();
+                tailRange.setStart(range.startContainer, range.startOffset);
+                tailRange.setEnd(block, block.childNodes.length);
+                const tail = tailRange.extractContents();
+
+                if (lines[0] !== '') block.appendChild(document.createTextNode(lines[0]));
+                if (!block.firstChild) block.appendChild(document.createElement('br'));
+
+                let prev = block;
+                for (let i = 1; i < lines.length; i++) {
+                    const d = document.createElement('div');
+                    const isLast = (i === lines.length - 1);
+                    if (lines[i] !== '') {
+                        const tn = document.createTextNode(lines[i]);
+                        d.appendChild(tn);
+                        if (isLast) caretNode = tn;
+                    }
+                    if (isLast) { caretBlock = d; d.appendChild(tail); }
+                    if (!d.firstChild) d.appendChild(document.createElement('br'));
+                    prev.after(d);
+                    prev = d;
+                }
+            }
+
+            const newRange = document.createRange();
+            if (caretNode) newRange.setStartAfter(caretNode);
+            else if (caretBlock) newRange.setStart(caretBlock, 0);
+            else newRange.setStart(block, 0);
+            newRange.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(newRange);
+
+            /* 붙여넣기 직후 상태 기록 */
+            recordHistory(true);
+            updateWordCount();
+            processSave('epi');
+        });
+
+        /* 3. 드래그 앤 드롭 */
         let dragSrcEl = null;
         function handleDragStart(e) { dragSrcEl = this; this.classList.add('dragging'); e.dataTransfer.effectAllowed = 'move'; }
         function handleDragOver(e) { if (e.preventDefault) e.preventDefault(); return false; }
@@ -296,15 +393,15 @@ apiKey: "AIzaSyC4FjTYr8xxPH9y7H13h8EzIf-CxKb8QkI",
         }
         function handleDragEnd() { this.classList.remove('dragging'); }
 
-        /* 통합 검색 엔진 */
+        /* 4. 통합 검색 엔진 */
         window.openSearch = () => {
             const keyword = prompt("검색어 입력:");
             if (!keyword || keyword.trim() === "") return;
             const resList = document.getElementById('search-results-list'); resList.innerHTML = "";
             document.getElementById('search-panel').classList.add('active');
-            const results = chaptersData.filter(c => (c.title && c.title.includes(keyword)) || (c.content && htmlToPlainText(c.content).includes(keyword)));
+            const results = chaptersData.filter(c => (c.title && c.title.includes(keyword)) || (c.content && c.content.includes(keyword)));
             results.forEach(res => {
-                const plainText = htmlToPlainText(res.content || "");
+                const plainText = (res.content || "").replace(/<[^>]*>?/gm, '');
                 const kwIndex = plainText.indexOf(keyword);
                 const start = Math.max(0, kwIndex - 40);
                 const end = Math.min(plainText.length, kwIndex + 40);
@@ -318,7 +415,7 @@ apiKey: "AIzaSyC4FjTYr8xxPH9y7H13h8EzIf-CxKb8QkI",
         };
         window.closeSearch = () => document.getElementById('search-panel').classList.remove('active');
 
-        /* 앱 구동 및 리얼타임 데이터 로직 */
+        /* 5. 앱 구동 및 리얼타임 데이터 로직 */
         function startApp() {
             onSnapshot(query(collection(db, "folders"), orderBy("createdAt", "asc")), (snap) => {
                 foldersData = []; snap.forEach(d => foldersData.push({id: d.id, ...d.data()})); renderAll();
@@ -328,7 +425,7 @@ apiKey: "AIzaSyC4FjTYr8xxPH9y7H13h8EzIf-CxKb8QkI",
                 chaptersData = []; snap.forEach(d => chaptersData.push({id: d.id, ...d.data()}));
                 chaptersData.sort((a, b) => (a.order || 0) - (b.order || 0) || (a.createdAt || 0) - (b.createdAt || 0));
                 renderAll();
-                if(!isTyping && currentChapterId && editor.value === "") {
+                if(!isTyping && currentChapterId && (editor.innerHTML === "" || editor.innerHTML.includes("서버에서"))) {
                     loadChapter(currentChapterId);
                 }
             });
@@ -365,23 +462,40 @@ apiKey: "AIzaSyC4FjTYr8xxPH9y7H13h8EzIf-CxKb8QkI",
             const snap = await getDoc(doc(db, "myNovels", id));
             if (snap.exists()) {
                 const data = snap.data();
-                titleInput.value = data.title;
-                const cleanPlain = htmlToPlainText(data.content);
-                editor.value = cleanPlain;
-                lastSavedContent = cleanPlain;
+                titleInput.value = data.title; editor.innerHTML = data.content;
+                const wasFixed = normalizeEditorStructure();
+                lastSavedContent = editor.innerHTML;
+                resetHistory();
                 lastSaveDisplay.innerText = formatTime(data.updatedAt);
-                autoResizeEditor();
-                updateWordCount();
-                if(window.innerWidth <= 768) closeSidebar();
-                renderAll();
+                updateWordCount(); if(window.innerWidth <= 768) closeSidebar(); renderAll();
 
-                /* 기존 HTML 태그가 섞여 있던 데이터라면 순수 텍스트로 깔끔하게 자동 정리 저장 */
-                if (data.content && data.content !== cleanPlain) {
+                if (wasFixed) {
                     try {
-                        await setDoc(doc(db, "myNovels", id), { content: cleanPlain, updatedAt: Date.now() }, { merge: true });
-                    } catch (e) {}
+                        await setDoc(doc(db, "myNovels", id), { content: editor.innerHTML, updatedAt: Date.now() }, { merge: true });
+                        lastSaveDisplay.innerText = formatTime(Date.now());
+                    } catch (e) {
+                        console.error('구조 자동 정리 저장 실패:', e);
+                    }
                 }
             }
+        }
+
+        /* 과거 데이터 중 div로 감싸이지 않은 텍스트 노드를 div로 감싸줌 */
+        function normalizeEditorStructure() {
+            let changed = false;
+            Array.from(editor.childNodes).forEach(node => {
+                if (node.nodeType === Node.TEXT_NODE) {
+                    if (node.textContent.trim() === '') {
+                        node.remove();
+                    } else {
+                        const wrap = document.createElement('div');
+                        wrap.textContent = node.textContent;
+                        editor.replaceChild(wrap, node);
+                    }
+                    changed = true;
+                }
+            });
+            return changed;
         }
 
         let saveTimer, typingEndTimer;
@@ -394,7 +508,7 @@ apiKey: "AIzaSyC4FjTYr8xxPH9y7H13h8EzIf-CxKb8QkI",
                     if(type === 'world') { await setDoc(doc(db, "app_settings", "world_memo"), { content: worldMemo.value }); }
                     else {
                         if(!currentChapterId) return;
-                        await setDoc(doc(db, "myNovels", currentChapterId), { title: titleInput.value, content: editor.value, updatedAt: now }, { merge: true });
+                        await setDoc(doc(db, "myNovels", currentChapterId), { title: titleInput.value, content: editor.innerHTML, updatedAt: now }, { merge: true });
                         lastSaveDisplay.innerText = formatTime(now);
                     }
                     if(navigator.onLine) syncStatus.style.color = "#4ade80";
@@ -411,7 +525,7 @@ apiKey: "AIzaSyC4FjTYr8xxPH9y7H13h8EzIf-CxKb8QkI",
 
         function updateWordCount() { 
             if(isComposing) return;
-            const cnt = (editor.value || "").replace(/\r\n/g, "\n").trim().length;
+            const cnt = (editor.textContent || "").replace(/\r\n/g, "\n").trim().length;
             document.getElementById('word-count').innerText = cnt.toLocaleString() + '자';
             document.getElementById('progress-bar').style.width = Math.min((cnt / settings.goalWords) * 100, 100) + "%";
         }
@@ -431,7 +545,6 @@ apiKey: "AIzaSyC4FjTYr8xxPH9y7H13h8EzIf-CxKb8QkI",
             document.documentElement.style.setProperty('--font-size', settings.fontSize + 'rem');
             document.getElementById('display-goal').innerText = parseInt(settings.goalWords).toLocaleString();
             document.getElementById('display-font').innerText = settings.fontSize;
-            autoResizeEditor();
             updateWordCount();
         }
 
@@ -451,26 +564,76 @@ apiKey: "AIzaSyC4FjTYr8xxPH9y7H13h8EzIf-CxKb8QkI",
         titleInput.addEventListener('input', () => processSave('epi'));
         worldMemo.addEventListener('input', () => processSave('world'));
         
-        /* 상단 복사 버튼 (iframe 환경 호환 폴백 포함) */
-        window.copyAllText = () => {
-            const text = editor.value;
-            if (navigator.clipboard && navigator.clipboard.writeText) {
-                navigator.clipboard.writeText(text).then(() => alert("전체 텍스트 복사 완료!")).catch(() => {
-                    editor.select();
-                    document.execCommand('copy');
-                    alert("전체 텍스트 복사 완료!");
-                });
-            } else {
-                editor.select();
-                document.execCommand('copy');
-                alert("전체 텍스트 복사 완료!");
+        /* [1:1 줄 매칭 복사 추출 로직: 추가 빈 줄 증식 원천 차단] */
+        function extractCleanText(root) {
+            const lines = [];
+            let currentLine = '';
+
+            function walk(node, inBlock = false) {
+                if (node.nodeType === Node.TEXT_NODE) {
+                    currentLine += node.textContent.replace(/\u00a0/g, ' ').replace(/[\r\n]+/g, '');
+                } else if (node.nodeName === 'BR') {
+                    const isLastOfBlock = inBlock && (node === node.parentNode.lastChild);
+                    if (!isLastOfBlock) {
+                        lines.push(currentLine);
+                        currentLine = '';
+                    }
+                } else if (node.nodeName === 'DIV' || node.nodeName === 'P') {
+                    const hasBlockChild = Array.from(node.children).some(
+                        el => el.nodeName === 'DIV' || el.nodeName === 'P'
+                    );
+                    if (hasBlockChild) {
+                        Array.from(node.childNodes).forEach(child => walk(child, false));
+                        return;
+                    }
+                    if (node.childNodes.length === 0) return;
+
+                    if (currentLine !== '') {
+                        lines.push(currentLine);
+                        currentLine = '';
+                    }
+                    Array.from(node.childNodes).forEach(child => walk(child, true));
+                    lines.push(currentLine);
+                    currentLine = '';
+                } else {
+                    Array.from(node.childNodes).forEach(child => walk(child, inBlock));
+                }
             }
+
+            Array.from(root.childNodes).forEach(child => walk(child, false));
+            if (currentLine !== '') {
+                lines.push(currentLine);
+            }
+
+            return lines.join('\n');
+        }
+
+        /* 마우스/손가락 드래그 복사 시 (아이폰 사파리 및 PC 크롬 호환) */
+        editor.addEventListener('copy', (e) => {
+            const sel = window.getSelection();
+            if (!sel.rangeCount) return;
+            const container = document.createElement('div');
+            for (let i = 0; i < sel.rangeCount; i++) {
+                container.appendChild(sel.getRangeAt(i).cloneContents());
+            }
+            const cleanText = extractCleanText(container);
+            if (e.clipboardData) {
+                e.clipboardData.setData('text/plain', cleanText);
+                e.preventDefault();
+            }
+        });
+
+        /* 상단 복사 버튼 클릭 시 전체 복사 */
+        window.copyAllText = () => {
+            const finalCopyText = extractCleanText(editor);
+            navigator.clipboard.writeText(finalCopyText).then(() => alert("전체 텍스트 복사 완료!"));
         };
         
-        /* 상단 TXT 저장 */
+        /* 상단 TXT 저장 시에도 동일한 줄바꿈 교정 적용 */
         window.exportText = () => { 
+            const cleanText = extractCleanText(editor);
             const a = document.createElement('a'); 
-            a.href = URL.createObjectURL(new Blob([editor.value], { type: 'text/plain' })); 
+            a.href = URL.createObjectURL(new Blob([cleanText], { type: 'text/plain' })); 
             a.download = `${titleInput.value || '제목없음'}.txt`; 
             a.click(); 
         };
@@ -503,11 +666,12 @@ apiKey: "AIzaSyC4FjTYr8xxPH9y7H13h8EzIf-CxKb8QkI",
                 if (currentFolderId === id) { currentFolderId = 'none'; localStorage.setItem('lastFolderId', 'none'); }
                 renderAll();
             } catch (err) {
+                console.error('폴더 삭제 실패:', err);
                 alert("폴더 삭제에 실패했습니다.");
             }
         };
         window.deleteChapter = async (id, e) => { e.stopPropagation(); if(confirm("삭제?")) await deleteDoc(doc(db, "myNovels", id)); };
-        window.restoreVersion = () => { if(confirm("복구?")) { editor.value = lastSavedContent; autoResizeEditor(); updateWordCount(); } };
+        window.restoreVersion = () => { if(confirm("복구?")) { editor.innerHTML = lastSavedContent; resetHistory(); updateWordCount(); } };
         window.toggleSidebar = () => document.getElementById('sidebar').classList.toggle('active');
         window.closeSidebar = () => document.getElementById('sidebar').classList.remove('active');
     </script>
