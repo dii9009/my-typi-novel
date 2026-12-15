@@ -3,7 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-    <title>Cloud Studio v6.00 (Undo & Line Sync)</title>
+    <title>Cloud Studio v5.99 F</title>
+    <link rel="icon" href="data:,">
     <style>
         /* [전역 리셋 및 아이폰 최적화] */
         * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -148,10 +149,7 @@
             <div class="editor-container">
                 <div style="display:flex; gap:8px; margin-bottom:20px; justify-content:flex-end;">
                     <button onclick="event.stopPropagation(); openSearch();" style="background:#222; border:1px solid var(--primary-blue); color:var(--primary-blue); padding:6px 12px; border-radius:4px; font-size:0.75rem; cursor:pointer; font-weight:bold;">🔍 검색</button>
-                    <button onclick="undoEdit()" title="실행 취소 (Ctrl+Z)" style="background:none; border:1px solid #333; color:#aaa; padding:6px 10px; border-radius:4px; font-size:0.75rem; cursor:pointer;">↩️</button>
-                    <button onclick="redoEdit()" title="다시 실행 (Ctrl+Y)" style="background:none; border:1px solid #333; color:#aaa; padding:6px 10px; border-radius:4px; font-size:0.75rem; cursor:pointer;">↪️</button>
                     <button onclick="copyAllText()" style="background:none; border:1px solid #333; color:#aaa; padding:6px 12px; border-radius:4px; font-size:0.75rem; cursor:pointer;">📋 복사</button>
-                    <button onclick="restoreVersion()" style="background:none; border:1px solid #333; color:#888; padding:6px 12px; border-radius:4px; font-size:0.75rem; cursor:pointer;">⏳ 복구</button>
                     <button onclick="exportText()" style="background:none; border:1px solid #333; color:#888; padding:6px 12px; border-radius:4px; font-size:0.75rem; cursor:pointer;">💾 TXT</button>
                 </div>
                 <input type="text" id="chapter-title" placeholder="제목을 입력하세요">
@@ -179,14 +177,14 @@
                 <span id="last-save-time" style="color:#555; margin-right:10px;">저장 기록 없음</span>
                 <div id="word-count" style="margin-right:10px;">0자</div>
                 <div id="sync-status" style="font-weight:bold; transition: 0.3s;">●</div>
-                <span style="color:#555; font-weight:bold; margin-left:10px;">v6.00</span>
+                <span style="color:#555; font-weight:bold; margin-left:10px;">v5.99 F</span>
             </div>
         </div>
     </div>
 
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js";
-        import { getFirestore, doc, setDoc, getDoc, deleteDoc, collection, onSnapshot, query, orderBy, writeBatch, enableIndexedDbPersistence } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
+        import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, setDoc, getDoc, deleteDoc, collection, onSnapshot, query, orderBy, writeBatch } from "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js";
 
         /* 사용자 Firebase 설정값 */
         const firebaseConfig = {apiKey: "AIzaSyC4FjTYr8xxPH9y7H13h8EzIf-CxKb8QkI",
@@ -196,8 +194,9 @@
   messagingSenderId: "793573516752",
   appId: "1:793573516752:web:2b3d20a8c432a0b5d445d5" };
         const app = initializeApp(firebaseConfig);
-        const db = getFirestore(app);
-        enableIndexedDbPersistence(db).catch(() => {});
+        const db = initializeFirestore(app, {
+            localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
+        });
 
         /* 초기 명령 설정 */
         document.execCommand('defaultParagraphSeparator', false, 'div');
@@ -211,70 +210,93 @@
 
         let currentChapterId = localStorage.getItem('lastChapterId') || '';
         let currentFolderId = localStorage.getItem('lastFolderId') || 'none';
-        let isTyping = false, isComposing = false, lastSavedContent = "";
+        let isTyping = false, isComposing = false;
         let settings = { goalWords: 5000, fontSize: 1.15, studioPw: "0000" };
         let foldersData = [], chaptersData = [];
 
-        /* [실행 취소(Ctrl+Z) 및 다시 실행(Ctrl+Y) 히스토리 관리] */
-        let undoStack = [];
-        let redoStack = [];
-        let historyTimer = null;
+        /* [실행 취소(Ctrl+Z) 히스토리 관리] */
+        const undoStack = [];
+        const redoStack = [];
+        let undoTimer = null;
 
-        function resetHistory() {
-            undoStack = [editor.innerHTML];
-            redoStack = [];
-        }
-
-        function recordHistory(immediate = false) {
-            clearTimeout(historyTimer);
-            const saveSnapshot = () => {
-                const current = editor.innerHTML;
-                if (undoStack.length === 0 || undoStack[undoStack.length - 1] !== current) {
-                    undoStack.push(current);
-                    if (undoStack.length > 100) undoStack.shift();
-                    redoStack = [];
-                }
+        function pushHistory() {
+            const snap = {
+                html: editor.innerHTML,
+                offset: getSelectionCharOffset()
             };
-            if (immediate) saveSnapshot();
-            else historyTimer = setTimeout(saveSnapshot, 400);
+            if (undoStack.length === 0 || undoStack[undoStack.length - 1].html !== snap.html) {
+                undoStack.push(snap);
+                if (undoStack.length > 80) undoStack.shift();
+                redoStack.length = 0;
+            }
         }
 
-        window.undoEdit = () => {
-            clearTimeout(historyTimer);
-            /* 현재 상태가 스택 마지막과 다르면 먼저 저장해둠 */
-            if (undoStack.length > 0 && undoStack[undoStack.length - 1] !== editor.innerHTML) {
-                undoStack.push(editor.innerHTML);
+        function getSelectionCharOffset() {
+            const sel = window.getSelection();
+            if (!sel.rangeCount || !editor.contains(sel.getRangeAt(0).startContainer)) return 0;
+            const range = sel.getRangeAt(0).cloneRange();
+            range.selectNodeContents(editor);
+            range.setEnd(sel.getRangeAt(0).startContainer, sel.getRangeAt(0).startOffset);
+            return range.toString().length;
+        }
+
+        function restoreCharOffset(targetOffset) {
+            const sel = window.getSelection();
+            const range = document.createRange();
+            let current = 0;
+            let found = false;
+
+            function traverse(node) {
+                if (found) return;
+                if (node.nodeType === Node.TEXT_NODE) {
+                    const len = node.textContent.length;
+                    if (current + len >= targetOffset) {
+                        range.setStart(node, Math.max(0, targetOffset - current));
+                        range.collapse(true);
+                        found = true;
+                    } else {
+                        current += len;
+                    }
+                } else {
+                    for (let i = 0; i < node.childNodes.length; i++) {
+                        traverse(node.childNodes[i]);
+                        if (found) break;
+                    }
+                }
             }
-            if (undoStack.length <= 1) return;
-            const current = undoStack.pop();
-            redoStack.push(current);
-            editor.innerHTML = undoStack[undoStack.length - 1];
-            isTyping = true;
-            updateWordCount();
-            processSave('epi');
-        };
 
-        window.redoEdit = () => {
-            if (redoStack.length === 0) return;
-            const next = redoStack.pop();
-            undoStack.push(next);
-            editor.innerHTML = next;
-            isTyping = true;
-            updateWordCount();
-            processSave('epi');
-        };
+            traverse(editor);
+            if (!found) {
+                range.selectNodeContents(editor);
+                range.collapse(false);
+            }
+            sel.removeAllRanges();
+            sel.addRange(range);
+        }
 
-        /* 키보드 Ctrl+Z / Cmd+Z 및 Ctrl+Y / Cmd+Shift+Z 가로채기 */
         editor.addEventListener('keydown', (e) => {
             const isMod = e.ctrlKey || e.metaKey;
-            if (!isMod) return;
-            const key = e.key.toLowerCase();
-            if (key === 'z' && !e.shiftKey) {
-                e.preventDefault();
-                window.undoEdit();
-            } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
-                e.preventDefault();
-                window.redoEdit();
+            if (isMod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+                if (undoStack.length > 1) {
+                    e.preventDefault();
+                    const current = undoStack.pop();
+                    redoStack.push(current);
+                    const prev = undoStack[undoStack.length - 1];
+                    editor.innerHTML = prev.html;
+                    restoreCharOffset(prev.offset);
+                    updateWordCount();
+                    processSave('epi');
+                }
+            } else if ((isMod && e.key.toLowerCase() === 'y') || (isMod && e.shiftKey && e.key.toLowerCase() === 'z')) {
+                if (redoStack.length > 0) {
+                    e.preventDefault();
+                    const next = redoStack.pop();
+                    undoStack.push(next);
+                    editor.innerHTML = next.html;
+                    restoreCharOffset(next.offset);
+                    updateWordCount();
+                    processSave('epi');
+                }
             }
         });
 
@@ -284,15 +306,28 @@
 
         /* 1. 한국어 입력(IME) 안정화 로직 */
         editor.addEventListener('compositionstart', () => { isComposing = true; });
-        editor.addEventListener('compositionend', () => { isComposing = false; recordHistory(); updateWordCount(); processSave('epi'); });
-        editor.addEventListener('input', () => { isTyping = true; if (!isComposing) { recordHistory(); updateWordCount(); processSave('epi'); }});
+        editor.addEventListener('compositionend', () => {
+            isComposing = false;
+            clearTimeout(undoTimer);
+            pushHistory();
+            updateWordCount();
+            processSave('epi');
+        });
+        editor.addEventListener('input', () => {
+            isTyping = true;
+            if (!isComposing) {
+                clearTimeout(undoTimer);
+                undoTimer = setTimeout(pushHistory, 400);
+                updateWordCount();
+                processSave('epi');
+            }
+        });
 
         /* 2. 붙여넣기: 원본 텍스트의 줄바꿈 1개 = 에디터 줄 1개 정확 매칭 */
         editor.addEventListener('paste', (e) => {
             e.preventDefault();
             e.stopPropagation();
-            /* 붙여넣기 직전 상태를 히스토리에 즉시 기록해 Ctrl+Z로 한 번에 되돌릴 수 있게 함 */
-            recordHistory(true);
+            pushHistory();
 
             let text = (e.clipboardData || window.clipboardData).getData('text/plain');
             text = text.replace(/\r\n?/g, '\n');
@@ -366,8 +401,7 @@
             sel.removeAllRanges();
             sel.addRange(newRange);
 
-            /* 붙여넣기 직후 상태 기록 */
-            recordHistory(true);
+            pushHistory();
             updateWordCount();
             processSave('epi');
         });
@@ -464,8 +498,9 @@
                 const data = snap.data();
                 titleInput.value = data.title; editor.innerHTML = data.content;
                 const wasFixed = normalizeEditorStructure();
-                lastSavedContent = editor.innerHTML;
-                resetHistory();
+                undoStack.length = 0;
+                redoStack.length = 0;
+                pushHistory();
                 lastSaveDisplay.innerText = formatTime(data.updatedAt);
                 updateWordCount(); if(window.innerWidth <= 768) closeSidebar(); renderAll();
 
@@ -608,7 +643,7 @@
             return lines.join('\n');
         }
 
-        /* 마우스/손가락 드래그 복사 시 (아이폰 사파리 및 PC 크롬 호환) */
+        /* 마우스/손가락 드래그 복사 시 */
         editor.addEventListener('copy', (e) => {
             const sel = window.getSelection();
             if (!sel.rangeCount) return;
@@ -671,7 +706,6 @@
             }
         };
         window.deleteChapter = async (id, e) => { e.stopPropagation(); if(confirm("삭제?")) await deleteDoc(doc(db, "myNovels", id)); };
-        window.restoreVersion = () => { if(confirm("복구?")) { editor.innerHTML = lastSavedContent; resetHistory(); updateWordCount(); } };
         window.toggleSidebar = () => document.getElementById('sidebar').classList.toggle('active');
         window.closeSidebar = () => document.getElementById('sidebar').classList.remove('active');
     </script>
