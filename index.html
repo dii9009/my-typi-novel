@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-    <title>Cloud Studio v6.02 F</title>
+    <title>Cloud Studio v6.03 F</title>
     <link rel="icon" href="data:,">
     <style>
         /* [전역 리셋 및 아이폰 최적화] */
@@ -180,7 +180,7 @@
                 <span id="last-save-time" style="color:#555; margin-right:10px;">저장 기록 없음</span>
                 <div id="word-count" style="margin-right:10px;">0자</div>
                 <div id="sync-status" style="font-weight:bold; transition: 0.3s;">●</div>
-                <span style="color:#555; font-weight:bold; margin-left:10px;">v6.02 F</span>
+                <span style="color:#555; font-weight:bold; margin-left:10px;">v6.03 F</span>
             </div>
         </div>
     </div>
@@ -195,7 +195,7 @@
   projectId: "my-typi-app",
   storageBucket: "my-typi-app.firebasestorage.app",
   messagingSenderId: "793573516752",
-  appId: "1:793573516752:web:2b3d20a8c432a0b5d445d5"};
+  appId: "1:793573516752:web:2b3d20a8c432a0b5d445d5" };
         const app = initializeApp(firebaseConfig);
         const db = initializeFirestore(app, {
             localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
@@ -381,15 +381,21 @@
                 li.dataset.id = c.id; li.draggable = true;
                 li.innerHTML = `<div class="chapter-item">${c.title || '제목 없음'}</div><div class="delete-btn" onclick="deleteChapter('${c.id}', event)">×</div>`;
                 li.addEventListener('dragstart', handleDragStart); li.addEventListener('dragover', handleDragOver); li.addEventListener('drop', handleDrop); li.addEventListener('dragend', handleDragEnd);
-                li.onclick = (e) => { if (!e.target.classList.contains('delete-btn')) { isTyping = false; loadChapter(c.id); } };
+                li.onclick = (e) => { if (!e.target.classList.contains('delete-btn')) { loadChapter(c.id); } };
                 ul.appendChild(li);
             });
             return div;
         }
 
         async function loadChapter(id) {
-            if(isTyping) return;
-            currentChapterId = id; localStorage.setItem('lastChapterId', id);
+            if (isTyping && currentChapterId === id) return;
+            /* 다른 에피소드로 전환하기 전, 저장 대기 중인 기존 글이 있으면 즉시 먼저 저장 */
+            if (currentChapterId && currentChapterId !== id) {
+                await flushSave('epi');
+            }
+            isTyping = false;
+            currentChapterId = id;
+            localStorage.setItem('lastChapterId', id);
             const snap = await getDoc(doc(db, "myNovels", id));
             if (snap.exists()) {
                 const data = snap.data();
@@ -404,22 +410,43 @@
         }
 
         let saveTimer, typingEndTimer;
+        let hasUnsavedEpi = false, hasUnsavedWorld = false;
+
+        async function flushSave(type) {
+            clearTimeout(saveTimer);
+            clearTimeout(typingEndTimer);
+            const now = Date.now();
+            try {
+                if (type === 'world' && hasUnsavedWorld) {
+                    hasUnsavedWorld = false;
+                    await setDoc(doc(db, "app_settings", "world_memo"), { content: worldMemo.value });
+                } else if (type === 'epi' && hasUnsavedEpi && currentChapterId) {
+                    hasUnsavedEpi = false;
+                    await setDoc(doc(db, "myNovels", currentChapterId), {
+                        title: titleInput.value,
+                        content: editor.value,
+                        updatedAt: now
+                    }, { merge: true });
+                    lastSaveDisplay.innerText = formatTime(now);
+                }
+                if (navigator.onLine) syncStatus.style.color = "#4ade80";
+            } catch (e) {
+                syncStatus.style.color = "#ff4d4d";
+            }
+        }
+
         const processSave = (type) => {
-            syncStatus.style.color = "#ff4d4d"; clearTimeout(saveTimer); clearTimeout(typingEndTimer);
+            syncStatus.style.color = "#ff4d4d";
+            if (type === 'world') hasUnsavedWorld = true;
+            else hasUnsavedEpi = true;
+
+            clearTimeout(saveTimer);
+            clearTimeout(typingEndTimer);
             saveTimer = setTimeout(async () => {
-                if(isComposing) return;
-                const now = Date.now();
-                try {
-                    if(type === 'world') { await setDoc(doc(db, "app_settings", "world_memo"), { content: worldMemo.value }); }
-                    else {
-                        if(!currentChapterId) return;
-                        await setDoc(doc(db, "myNovels", currentChapterId), { title: titleInput.value, content: editor.value, updatedAt: now }, { merge: true });
-                        lastSaveDisplay.innerText = formatTime(now);
-                    }
-                    if(navigator.onLine) syncStatus.style.color = "#4ade80";
-                    typingEndTimer = setTimeout(() => { isTyping = false; }, 2000);
-                } catch(e) { syncStatus.style.color = "#ff4d4d"; }
-            }, 1000);
+                if (isComposing) return;
+                await flushSave(type);
+                typingEndTimer = setTimeout(() => { isTyping = false; }, 1000);
+            }, 600);
         };
 
         function formatTime(timestamp) {
@@ -455,6 +482,8 @@
 
         window.toggleFolder = (id) => { currentFolderId = (currentFolderId === id) ? 'none' : id; localStorage.setItem('lastFolderId', currentFolderId); renderAll(); };
         window.switchTab = async (type) => {
+            if (type === 'world') await flushSave('epi');
+            else await flushSave('world');
             document.getElementById('tab-epi').classList.toggle('active', type === 'epi');
             document.getElementById('tab-world').classList.toggle('active', type === 'world');
             document.getElementById('content-epi').classList.toggle('hidden', type !== 'epi');
@@ -500,6 +529,7 @@
         window.addNewFolder = async () => { const n = prompt("새 폴더:"); if(n) await setDoc(doc(db, "folders", 'fd'+Date.now()), { name: n, createdAt: Date.now() }); };
         window.addNewChapter = async () => {
             if(currentFolderId === 'none') return alert("폴더 선택!");
+            await flushSave('epi');
             const id = 'ch'+Date.now();
             const sameFolderChapters = chaptersData.filter(c => c.folderId === currentFolderId);
             const maxOrder = sameFolderChapters.reduce((max, c) => Math.max(max, c.order || 0), -1);
@@ -530,6 +560,16 @@
         window.deleteChapter = async (id, e) => { e.stopPropagation(); if(confirm("삭제?")) await deleteDoc(doc(db, "myNovels", id)); };
         window.toggleSidebar = () => document.getElementById('sidebar').classList.toggle('active');
         window.closeSidebar = () => document.getElementById('sidebar').classList.remove('active');
+
+        /* 창 닫기·새로고침 시 저장 대기 중인 내용이 있으면 즉시 저장 및 경고 */
+        window.addEventListener('beforeunload', (e) => {
+            if (hasUnsavedEpi || hasUnsavedWorld) {
+                if (hasUnsavedEpi) flushSave('epi');
+                if (hasUnsavedWorld) flushSave('world');
+                e.preventDefault();
+                e.returnValue = '';
+            }
+        });
     </script>
 </body>
 </html>
