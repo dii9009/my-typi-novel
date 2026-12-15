@@ -147,7 +147,9 @@
 
         <div class="main-content" id="main-scroll-area" onclick="closeSidebar(); closeSearch();">
             <div class="editor-container">
-                <div style="display:flex; gap:8px; margin-bottom:20px; justify-content:flex-end;">
+                <div style="display:flex; gap:8px; margin-bottom:20px; justify-content:flex-end; flex-wrap:wrap;">
+                    <button onclick="event.stopPropagation(); undoAction();" style="background:none; border:1px solid #333; color:#aaa; padding:6px 10px; border-radius:4px; font-size:0.75rem; cursor:pointer;" title="되돌리기 (Ctrl+Z)">↩️ 되돌리기</button>
+                    <button onclick="event.stopPropagation(); redoAction();" style="background:none; border:1px solid #333; color:#aaa; padding:6px 10px; border-radius:4px; font-size:0.75rem; cursor:pointer;" title="다시실행 (Ctrl+Y)">↪️ 다시실행</button>
                     <button onclick="event.stopPropagation(); openSearch();" style="background:#222; border:1px solid var(--primary-blue); color:var(--primary-blue); padding:6px 12px; border-radius:4px; font-size:0.75rem; cursor:pointer; font-weight:bold;">🔍 검색</button>
                     <button onclick="copyAllText()" style="background:none; border:1px solid #333; color:#aaa; padding:6px 12px; border-radius:4px; font-size:0.75rem; cursor:pointer;">📋 복사</button>
                     <button onclick="exportText()" style="background:none; border:1px solid #333; color:#888; padding:6px 12px; border-radius:4px; font-size:0.75rem; cursor:pointer;">💾 TXT</button>
@@ -214,7 +216,7 @@
         let settings = { goalWords: 5000, fontSize: 1.15, studioPw: "0000" };
         let foldersData = [], chaptersData = [];
 
-        /* [실행 취소(Ctrl+Z) 히스토리 관리] */
+        /* [실행 취소(Ctrl+Z) 및 다시 실행(Ctrl+Y) 히스토리 관리] */
         const undoStack = [];
         const redoStack = [];
         let undoTimer = null;
@@ -274,29 +276,37 @@
             sel.addRange(range);
         }
 
+        window.undoAction = () => {
+            if (undoStack.length > 1) {
+                const current = undoStack.pop();
+                redoStack.push(current);
+                const prev = undoStack[undoStack.length - 1];
+                editor.innerHTML = prev.html;
+                restoreCharOffset(prev.offset);
+                updateWordCount();
+                processSave('epi');
+            }
+        };
+
+        window.redoAction = () => {
+            if (redoStack.length > 0) {
+                const next = redoStack.pop();
+                undoStack.push(next);
+                editor.innerHTML = next.html;
+                restoreCharOffset(next.offset);
+                updateWordCount();
+                processSave('epi');
+            }
+        };
+
         editor.addEventListener('keydown', (e) => {
             const isMod = e.ctrlKey || e.metaKey;
             if (isMod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
-                if (undoStack.length > 1) {
-                    e.preventDefault();
-                    const current = undoStack.pop();
-                    redoStack.push(current);
-                    const prev = undoStack[undoStack.length - 1];
-                    editor.innerHTML = prev.html;
-                    restoreCharOffset(prev.offset);
-                    updateWordCount();
-                    processSave('epi');
-                }
+                e.preventDefault();
+                window.undoAction();
             } else if ((isMod && e.key.toLowerCase() === 'y') || (isMod && e.shiftKey && e.key.toLowerCase() === 'z')) {
-                if (redoStack.length > 0) {
-                    e.preventDefault();
-                    const next = redoStack.pop();
-                    undoStack.push(next);
-                    editor.innerHTML = next.html;
-                    restoreCharOffset(next.offset);
-                    updateWordCount();
-                    processSave('epi');
-                }
+                e.preventDefault();
+                window.redoAction();
             }
         });
 
