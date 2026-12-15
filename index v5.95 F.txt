@@ -188,15 +188,16 @@
 
         // 사용자 Firebase 설정값
         const firebaseConfig = { 
-  apiKey: "AIzaSyC4FjTYr8xxPH9y7H13h8EzIf-CxKb8QkI",
+ apiKey: "AIzaSyC4FjTYr8xxPH9y7H13h8EzIf-CxKb8QkI",
   authDomain: "my-typi-app.firebaseapp.com",
   projectId: "my-typi-app",
   storageBucket: "my-typi-app.firebasestorage.app",
   messagingSenderId: "793573516752",
-  appId: "1:793573516752:web:2b3d20a8c432a0b5d445d5"};
+  appId: "1:793573516752:web:2b3d20a8c432a0b5d445d5"   };
         const app = initializeApp(firebaseConfig);
         const db = getFirestore(app);
-        enableIndexedDbPersistence(db).catch(() => {  });
+        enableIndexedDbPersistence(db).catch(() => {});
+
 
 
 
