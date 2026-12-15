@@ -75,7 +75,7 @@
         .editor-container { width: 100%; max-width: 800px; }
         #chapter-title { width: 100%; font-size: 1.8rem; border: none; background: transparent; color: #fff; outline: none; margin-bottom: 30px; font-weight: bold; }
         
-        /* [순수 텍스트 에디터: 보이는 줄바꿈과 복사·저장 줄바꿈이 100% 동일] */
+        /* [순수 텍스트 에디터] */
         #editor { 
             width: 100%; min-height: 70vh; 
             background: transparent; border: none; resize: none;
@@ -149,8 +149,8 @@
         <div class="main-content" id="main-scroll-area" onclick="closeSidebar(); closeSearch();">
             <div class="editor-container">
                 <div style="display:flex; gap:8px; margin-bottom:20px; justify-content:flex-end; flex-wrap:wrap;">
-                    <button onclick="event.stopPropagation(); undoAction();" style="background:none; border:1px solid #333; color:#aaa; padding:6px 10px; border-radius:4px; font-size:0.75rem; cursor:pointer;" title="되돌리기 (Ctrl+Z)">↩️ </button>
-                    <button onclick="event.stopPropagation(); redoAction();" style="background:none; border:1px solid #333; color:#aaa; padding:6px 10px; border-radius:4px; font-size:0.75rem; cursor:pointer;" title="다시실행 (Ctrl+Y)">↪️ </button>
+                    <button onclick="event.stopPropagation(); undoAction();" style="background:none; border:1px solid #333; color:#aaa; padding:6px 10px; border-radius:4px; font-size:0.75rem; cursor:pointer;" title="되돌리기 (Ctrl+Z)">↩️</button>
+                    <button onclick="event.stopPropagation(); redoAction();" style="background:none; border:1px solid #333; color:#aaa; padding:6px 10px; border-radius:4px; font-size:0.75rem; cursor:pointer;" title="다시실행 (Ctrl+Y)">↪️</button>
                     <button onclick="event.stopPropagation(); openSearch();" style="background:#222; border:1px solid var(--primary-blue); color:var(--primary-blue); padding:6px 12px; border-radius:4px; font-size:0.75rem; cursor:pointer; font-weight:bold;">🔍 검색</button>
                     <button onclick="copyAllText()" style="background:none; border:1px solid #333; color:#aaa; padding:6px 12px; border-radius:4px; font-size:0.75rem; cursor:pointer;">📋 복사</button>
                     <button onclick="exportText()" style="background:none; border:1px solid #333; color:#888; padding:6px 12px; border-radius:4px; font-size:0.75rem; cursor:pointer;">💾 TXT</button>
@@ -195,7 +195,7 @@
   projectId: "my-typi-app",
   storageBucket: "my-typi-app.firebasestorage.app",
   messagingSenderId: "793573516752",
-  appId: "1:793573516752:web:2b3d20a8c432a0b5d445d5" };
+  appId: "1:793573516752:web:2b3d20a8c432a0b5d445d5"};
         const app = initializeApp(firebaseConfig);
         const db = initializeFirestore(app, {
             localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
@@ -223,58 +223,31 @@
             scrollContainer.scrollTop = currentScroll;
         }
 
-        /* 기존 HTML(<div>, <br>)로 저장된 과거 데이터를 순수 텍스트로 안전 변환 */
+        /* 기존 HTML(<div>, <p>, <br>, &nbsp;)로 저장된 과거 회차를 빈 줄 손실 없이 순수 텍스트로 변환 */
         function htmlToPlainText(rawContent) {
             if (!rawContent) return '';
             if (!/<(div|p|br|span|font|b|i|u)\b/i.test(rawContent)) {
                 return rawContent.replace(/\r\n?/g, '\n');
             }
+
+            let html = rawContent
+                .replace(/<(div|p)[^>]*>(\s|&nbsp;|&#160;)*<\/\1>/gi, '<div><br></div>')
+                .replace(/<\/(div|p)>/gi, '\n')
+                .replace(/<(div|p)[^>]*>/gi, '')
+                .replace(/<br\s*\/?>/gi, '\n');
+
             const temp = document.createElement('div');
-            temp.innerHTML = rawContent;
-            const lines = [];
-            let currentLine = '';
+            temp.innerHTML = html;
+            let text = temp.textContent || temp.innerText || '';
 
-            function walk(node, inBlock = false) {
-                if (node.nodeType === Node.TEXT_NODE) {
-                    currentLine += node.textContent.replace(/\u00a0/g, ' ').replace(/[\r\n]+/g, '');
-                } else if (node.nodeName === 'BR') {
-                    const isLastOfBlock = inBlock && (node === node.parentNode.lastChild);
-                    if (!isLastOfBlock) {
-                        lines.push(currentLine);
-                        currentLine = '';
-                    }
-                } else if (node.nodeName === 'DIV' || node.nodeName === 'P') {
-                    const hasBlockChild = Array.from(node.children).some(
-                        el => el.nodeName === 'DIV' || el.nodeName === 'P'
-                    );
-                    if (hasBlockChild) {
-                        Array.from(node.childNodes).forEach(child => walk(child, false));
-                        return;
-                    }
-                    if (node.childNodes.length === 0) return;
-                    if (currentLine !== '') {
-                        lines.push(currentLine);
-                        currentLine = '';
-                    }
-                    const isOnlyBr = (node.childNodes.length === 1 && node.firstChild.nodeName === 'BR');
-                    if (isOnlyBr) {
-                        lines.push('');
-                    } else {
-                        Array.from(node.childNodes).forEach(child => walk(child, true));
-                        lines.push(currentLine);
-                        currentLine = '';
-                    }
-                } else {
-                    Array.from(node.childNodes).forEach(child => walk(child, inBlock));
-                }
+            text = text.replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n');
+            if (text.endsWith('\n')) {
+                text = text.slice(0, -1);
             }
-
-            Array.from(temp.childNodes).forEach(child => walk(child, false));
-            if (currentLine !== '') lines.push(currentLine);
-            return lines.join('\n');
+            return text;
         }
 
-        /* 실행 취소 / 다시 실행 (브라우저 네이티브 + 버튼 지원) */
+        /* 실행 취소 / 다시 실행 */
         window.undoAction = () => {
             editor.focus();
             document.execCommand('undo');
@@ -312,7 +285,7 @@
             }
         });
 
-        /* 붙여넣기: HTML 서식은 버리고 순수 텍스트(text/plain)만 메모장처럼 삽입 (Ctrl+Z 보존) */
+        /* 붙여넣기: 순수 텍스트만 삽입 (Ctrl+Z 보존) */
         editor.addEventListener('paste', (e) => {
             e.preventDefault();
             let text = (e.clipboardData || window.clipboardData).getData('text/plain');
@@ -421,18 +394,12 @@
             if (snap.exists()) {
                 const data = snap.data();
                 titleInput.value = data.title || '';
-                const converted = htmlToPlainText(data.content || '');
-                editor.value = converted;
+                editor.value = htmlToPlainText(data.content || '');
                 autoResizeEditor();
                 lastSaveDisplay.innerText = formatTime(data.updatedAt);
                 updateWordCount();
                 if(window.innerWidth <= 768) closeSidebar();
                 renderAll();
-
-                /* 기존 HTML 태그 데이터가 변환되었다면 서버에도 순수 텍스트로 갱신 */
-                if (data.content && data.content !== converted) {
-                    setDoc(doc(db, "myNovels", id), { content: converted, updatedAt: Date.now() }, { merge: true }).catch(() => {});
-                }
             }
         }
 
@@ -463,7 +430,7 @@
 
         function updateWordCount() { 
             if(isComposing) return;
-            const cnt = (editor.value || "").replace(/\r\n/g, "\n").trim().length;
+            const cnt = (editor.value || "").replace(/[\r\n]/g, "").trim().length;
             document.getElementById('word-count').innerText = cnt.toLocaleString() + '자';
             document.getElementById('progress-bar').style.width = Math.min((cnt / settings.goalWords) * 100, 100) + "%";
         }
@@ -501,7 +468,7 @@
         titleInput.addEventListener('input', () => processSave('epi'));
         worldMemo.addEventListener('input', () => processSave('world'));
         
-        /* 전체 복사: 에디터에 보이는 줄바꿈(빈 줄 포함) 그대로 복사 */
+        /* 전체 복사 */
         window.copyAllText = () => {
             const text = editor.value;
             if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -520,7 +487,7 @@
             alert("전체 텍스트 복사 완료!");
         }
         
-        /* TXT 저장: 에디터에 보이는 줄바꿈(빈 줄 포함) 그대로 저장 */
+        /* TXT 저장 */
         window.exportText = () => { 
             const a = document.createElement('a'); 
             a.href = URL.createObjectURL(new Blob([editor.value], { type: 'text/plain;charset=utf-8' })); 
